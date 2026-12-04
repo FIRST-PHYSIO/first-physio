@@ -1205,7 +1205,6 @@ function renderShell(){
       <button data-v="members" class="${VIEW==='members'?'on':''}">회원 관리</button>
       <button data-v="gxm" class="${VIEW==='gxm'?'on':''}">그룹 회원</button>
       <button data-v="renew" class="${VIEW==='renew'?'on':''}">재등록 관리</button>
-      <button type="button" onclick="location.href='./renew/'" title="재등록 레이더 — 주간 출석·재평가·회원관리 체크·재등록률" style="color:#7ee2c0">재등록 레이더 ↗</button>
       <button data-v="settings" class="${VIEW==='settings'?'on':''}">설정·도움말</button>
     </nav>
     <div class="hdr-right">
@@ -2640,8 +2639,10 @@ function saveMember(mid){
     goal:document.getElementById('mf-goal').value.trim(),notes:document.getElementById('mf-notes').value.trim(),updatedAt:stamp()};
   if(mid){
     const mm=DB.members.find(x=>x.id===mid);
-    const oldT=mm.trainer;
+    const oldT=mm.trainer, oldS=mm.status;
     Object.assign(mm,base);
+    if(mm.status==='ended'&&oldS!=='ended'&&!mm.endedAt)mm.endedAt=today();   /* 이탈 날짜 기록 → 재등록 통계에 반영 */
+    if(mm.status==='active'&&oldS==='ended')mm.endedAt='';
     const cv=document.getElementById('mf-carry');if(cv)mm.carryUsed=Math.max(0,+cv.value||0);
     if(oldT!==mm.trainer){
       const fut=DB.sessions.filter(s=>s.memberId===mid&&s.status==='booked'&&s.date>=today()&&s.trainer===oldT);
@@ -2909,7 +2910,7 @@ function viewRenew(){
     const rows=months.map(k=>{
       let renew=0,newM=0;
       DB.members.forEach(m=>(m.packages||[]).forEach((p,i)=>{if(monthKey(p.date)===k){if(i>0)renew++;else newM++;}}));
-      const churn=DB.members.filter(m=>m.status==='ended'&&monthKey(m.endedAt||'')===k).length;
+      const churn=DB.members.filter(m=>m.status==='ended'&&!m.noRenew&&monthKey(m.endedAt||'')===k).length;
       const rate=(renew+churn)?Math.round(renew/(renew+churn)*100):null;
       return {k,renew,newM,churn,rate};
     });
@@ -2921,15 +2922,17 @@ function viewRenew(){
     <tr><td><b>재등록률</b></td>${rows.map(r=>`<td class="mono">${r.rate===null?'-':r.rate+'%'}</td>`).join('')}</tr>
     </tbody></table>
     <h2 style="margin-top:18px">코치별 재등록률 <span class="hint">최근 6개월 합계</span></h2>
+    <div class="note" style="margin-bottom:8px">인수인계 직후 끝난 회원처럼 <b>코치 책임이 아닌 이탈</b>은 아래 [이탈 회원]에서 <b>재등록률 제외</b>를 누르면 이탈 수에서 빠집니다 (관리자 비밀번호 필요). 제외한 인원은 회색 (제외 n)으로 표시됩니다.</div>
     <table><thead><tr><th>코치</th><th>이번 달 재등록</th><th>6개월 재등록</th><th>6개월 이탈</th><th>재등록률</th></tr></thead><tbody>
     ${DB.trainers.map(t=>{
       let renew6=0,renewM=0;
       DB.members.filter(m=>m.trainer===t).forEach(m=>(m.packages||[]).forEach((p,i)=>{
         if(i>0){const k=monthKey(p.date);if(months.includes(k))renew6++;if(k===months[5])renewM++;}
       }));
-      const churn6=DB.members.filter(m=>m.trainer===t&&m.status==='ended'&&months.includes(monthKey(m.endedAt||''))).length;
+      const churn6=DB.members.filter(m=>m.trainer===t&&m.status==='ended'&&!m.noRenew&&months.includes(monthKey(m.endedAt||''))).length;
+      const excl6=DB.members.filter(m=>m.trainer===t&&m.status==='ended'&&m.noRenew&&months.includes(monthKey(m.endedAt||''))).length;
       const rate=(renew6+churn6)?Math.round(renew6/(renew6+churn6)*100):null;
-      return `<tr><td><b style="color:${tMeta(t).color}">${esc(t)}</b></td><td class="mono">${renewM}건</td><td class="mono">${renew6}건</td><td class="mono" style="color:var(--bad)">${churn6}</td><td>${rate===null?'<span style="color:var(--sub)">-</span>':`<b class="mono">${rate}%</b>`}</td></tr>`;
+      return `<tr><td><b style="color:${tMeta(t).color}">${esc(t)}</b></td><td class="mono">${renewM}건</td><td class="mono">${renew6}건</td><td class="mono" style="color:var(--bad)">${churn6}${excl6?` <span style="color:var(--sub);font-size:11px">(제외 ${excl6})</span>`:''}</td><td>${rate===null?'<span style="color:var(--sub)">-</span>':`<b class="mono">${rate}%</b>`}</td></tr>`;
     }).join('')}
     </tbody></table></div>`;
   })()}
@@ -2944,9 +2947,29 @@ function viewRenew(){
       ${renewed.length?`<table><tbody>${renewed.map(m=>{const p=(m.packages||[]).filter((x,i)=>i>0&&monthKey(x.date)===mk);return `<tr><td class="clickable" onclick="openMember('${m.id}')"><b>${esc(m.name)}</b></td><td>${esc(m.trainer)}</td><td class="mono">${p.map(x=>x.count+'회 · '+fmtW(x.amount)).join(', ')}</td></tr>`;}).join('')}</tbody></table>`:'<div class="empty">이번 달 재등록 없음</div>'}
     </div>
     <div class="card"><h2>이탈 회원</h2>
-      ${churned.length?`<table><tbody>${churned.map(m=>`<tr><td class="clickable" onclick="openMember('${m.id}')"><b>${esc(m.name)}</b></td><td>${esc(m.trainer)}</td><td class="mono">${usedOf(m)}/${totalOf(m)}</td><td style="color:var(--sub);font-size:12px">${esc((m.followUp||{}).memo||m.notes||'')}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">이탈 기록 없음</div>'}
+      ${churned.length?`<table><thead><tr><th>회원</th><th>담당</th><th>진행</th><th>이 코치와 수업</th><th>이탈일</th><th>재등록률</th></tr></thead><tbody>${churned.sort((a,b)=>(b.endedAt||'').localeCompare(a.endedAt||'')).map(m=>{
+        const withT=DB.sessions.filter(s=>s.memberId===m.id&&s.trainer===m.trainer&&countable(s)).length;
+        const handed=/인수인계/.test(m.notes||'');
+        return `<tr style="${m.noRenew?'opacity:.6':''}"><td class="clickable" onclick="openMember('${m.id}')"><b>${esc(m.name)}</b>${handed?' <span class="badge b-vio" style="font-size:10px">인수</span>':''}</td><td>${esc(m.trainer)}</td><td class="mono">${usedOf(m)}/${totalOf(m)}</td>
+        <td class="mono">${withT}회${handed&&withT<=3?' <span class="badge b-warn" style="font-size:10px">짧음</span>':''}</td><td class="mono" style="font-size:12px">${m.endedAt?esc(m.endedAt):'<span style="color:var(--sub)">미기록</span>'}</td>
+        <td>${m.noRenew?`<span class="badge b-gray" title="${esc(m.noRenewReason||'')}">제외됨</span> <button class="btn small ghost" style="padding:2px 6px;font-size:11px" onclick="setRenewExclude('${m.id}',false)">포함</button>`
+          :`<button class="btn small ghost" style="padding:2px 6px;font-size:11px" onclick="setRenewExclude('${m.id}',true)">제외</button>`}</td></tr>`;}).join('')}</tbody></table>
+      <div class="note" style="margin-top:8px;font-size:12px"><b>인수</b> = 메모에 인수인계 기록이 있는 회원 · <b>짧음</b> = 지금 코치와 3회 이하 진행 후 이탈. 이탈일이 <b>미기록</b>인 회원은 월별 통계에 잡히지 않습니다 — 회원 카드에서 상태를 활성으로 저장했다가 다시 종료로 바꾸면 오늘 날짜로 기록됩니다.</div>`:'<div class="empty">이탈 기록 없음</div>'}
     </div>
   </div>`;
+}
+function setRenewExclude(mid,on){
+  const m=DB.members.find(x=>x.id===mid);if(!m)return;
+  if(!requireAdmin('재등록률 '+(on?'제외':'포함')+' — '+m.name))return;
+  if(on){
+    const r=prompt(m.name+'님을 재등록률 계산에서 제외합니다.\n사유를 적어주세요 (예: 인수인계 직후 종료)','인수인계 직후 종료');
+    if(r===null)return;
+    m.noRenew=true;m.noRenewReason=r.trim();
+    m.notes=((m.notes||'')+'\n['+today()+'] 재등록률 제외'+(r.trim()?' ('+r.trim()+')':'')).trim();
+  }else{m.noRenew=false;m.noRenewReason='';}
+  m.updatedAt=stamp();
+  addEvent('staff',m.name+'님 재등록률 '+(on?'제외':'다시 포함'));
+  save();render();
 }
 function setFollow(mid,k,v){const m=DB.members.find(x=>x.id===mid);m.followUp=m.followUp||{status:'대기',memo:''};m.followUp[k]=v;m.updatedAt=stamp();if(k==='status'&&v==='이탈'){m.status='ended';m.endedAt=today();}save();render();}
 
